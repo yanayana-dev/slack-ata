@@ -501,11 +501,22 @@ if [ -n "$stall_bot_age" ] && [ "$stall_bot_age" -ge "$STALL_BOT_THRESHOLD" ] &&
 fi
 if [ -n "$stall_processing" ] && [ "$stall_processing" -gt 0 ]; then
   # A worker is alive and working through the backlog: not a
-  # stall, do not warn on either tier. The flags are left as-is --
-  # if an episode was already warned about, it stays one warning
-  # until the queue drains; if the worker then dies, processing
-  # drops to 0 and the next run warns.
-  :
+  # stall, do not warn on either tier. But still clear the flag of
+  # any tier that is currently inactive: a drained tier's flag must
+  # not survive into a later stall episode. Neiro's 0f537ef
+  # (2026-12-01) fixed the same class on their side -- a bot-tier
+  # jam left the human-tier state file behind and suppressed the
+  # next human warning for up to 3600s. Our flags are removed
+  # per-tier, so their exact bug does not apply, but the removal
+  # below used to run only in the processing==0 branch: if the
+  # queue drained while a worker was still processing another
+  # item, the old flag stayed, and a new stall that aged past the
+  # threshold before any processing==0 run would find the flag
+  # still set and never warn. Clearing inactive tiers here too
+  # closes that corner; an active tier's flag is left alone, so
+  # the one-warning-per-episode latch is unchanged.
+  [ "$stall_main_active" -eq 0 ] && rm -f "$STALL_FLAG"
+  [ "$stall_bot_active" -eq 0 ] && rm -f "$STALL_BOT_FLAG"
 else
   if [ "$stall_main_active" -eq 1 ]; then
     if [ ! -f "$STALL_FLAG" ]; then

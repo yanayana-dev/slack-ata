@@ -307,6 +307,36 @@ def main():
           and "ボット同士の未処理投稿です" not in warns[0])
     e.cleanup()
 
+    # 9. 処理中に滞留が捌けてもフラグが消え、次の滞留で改めて警告
+    # する（Neiro の 0f537ef、2026-12-01 の同型：消え残った状態
+    # ファイルが次の警告を抑える）。旧版はフラグ消去を処理中
+    # 0 の分岐でしか行わず、キューが捌けた瞬間にワーカーが別件
+    # を処理中だと古いフラグが残り、次の滞留が警告なしになった。
+    e = Env()
+    e.seed_inbox([msg("EvF1", "1794478306.000601", "古い未処理", old)])
+    r = e.run_watchdog()
+    check("最初の滞留で警告が送られフラグが立つ",
+          r.returncode == 0 and len(e.warns()) == 1
+          and os.path.exists(e.stall_flag()))
+    # 滞留が捌けたがワーカーは別件を処理中：警告は出さないが、
+    # 主の段が非活性なのでフラグは消える
+    e.cli_mark("EvF1", "done")
+    e.seed_inbox([msg("EvF1", "1794478306.000601", "古い未処理", old),
+                  msg("EvF2", "1794478306.000602", "処理中の別件", now)])
+    e.cli_mark("EvF2", "processing")
+    r = e.run_watchdog()
+    check("処理中でも捌けた段のフラグは消える",
+          r.returncode == 0 and len(e.warns()) == 1
+          and not os.path.exists(e.stall_flag()))
+    # 別件が終わり、新しい滞留が来れば改めて警告が出る
+    e.cli_mark("EvF2", "done")
+    e.seed_inbox([msg("EvF3", "1794478306.000603", "新しい滞留", old)])
+    r = e.run_watchdog()
+    check("次の滞留では改めて警告が送られる",
+          r.returncode == 0 and len(e.warns()) == 2
+          and os.path.exists(e.stall_flag()))
+    e.cleanup()
+
     print(f"{CHECKS[0]} passed, {CHECKS[1]} failed")
     sys.exit(0 if CHECKS[1] == 0 else 1)
 
