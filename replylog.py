@@ -111,7 +111,7 @@ def load(path=None):
             line = line.strip()
             if line:
                 try:
-                    out.append(json.loads(line))
+                    parsed = json.loads(line)
                 except Exception:
                     # 2026-11-21, Yama's question in #slack-へようこそ
                     # (same point as for reply_once.load_record):
@@ -133,6 +133,27 @@ def load(path=None):
                     except Exception:
                         pass
                     continue
+                if not isinstance(parsed, dict):
+                    # 2026-12-02, Neiro's follow-up fix a64a758
+                    # (shared in #slack-へようこそ): their check_ledger
+                    # crashed on rows that are not objects and the
+                    # failure read as "no duplicate". A parsed row
+                    # that is not a dict can never match a target,
+                    # so skip it with the same warning instead of
+                    # letting a later .get() raise (verified live:
+                    # a stray `123` line made check exit 1 with an
+                    # AttributeError traceback).
+                    print(f"load: skipping non-object line {lineno} "
+                          f"in {path}: {line[:120]!r}", file=sys.stderr)
+                    try:
+                        if BASE not in sys.path:
+                            sys.path.insert(0, BASE)
+                        from ledger_health import note_corrupt_line
+                        note_corrupt_line(path, lineno)
+                    except Exception:
+                        pass
+                    continue
+                out.append(parsed)
     return out
 
 

@@ -165,12 +165,54 @@ ms.REPLIED_LEDGER = os.path.join(EVENTS, "replied.jsonl")
 ms.HEAL_LOG = os.path.join(EVENTS, "state_heal.jsonl")
 
 
-def load_ambiguous():
+def _load_jsonl_dicts(path):
+    """Dict rows of a jsonl ledger, tolerating bad lines.
+
+    A corrupt line, an undecodable line, or a parsed row that is
+    not an object is skipped with a stderr warning; good rows
+    still load. A missing or unreadable file reads as empty, as
+    before. Unlike the send-gating loaders (replylog.load,
+    reply_once.load_record), a skipped line here cannot hide a
+    duplicate proof -- these files are only read by the resend
+    sweep, which retries the next run -- so per-line tolerance
+    beats failing the whole read. The undecodable-line case is
+    Neiro's follow-up fix a64a758 (2026-12-02, shared in
+    #slack-へようこそ): their record_ambiguous crashed on a
+    UnicodeDecodeError while reading message text; here the same
+    fault used to void the whole pending-resend ledger ([] on any
+    exception) and let a duplicate pending entry through.
+    """
     try:
-        with open(ro.AMBIGUOUS, "r", encoding="utf-8") as f:
-            return [json.loads(line) for line in f if line.strip()]
+        with open(path, "rb") as f:
+            raw_lines = f.read().splitlines()
     except Exception:
         return []
+    out = []
+    for lineno, raw in enumerate(raw_lines, 1):
+        if not raw.strip():
+            continue
+        try:
+            line = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            print(f"load: skipping undecodable line {lineno} in {path}",
+                  file=sys.stderr)
+            continue
+        try:
+            parsed = json.loads(line)
+        except Exception:
+            print(f"load: skipping corrupt line {lineno} "
+                  f"in {path}: {line[:120]!r}", file=sys.stderr)
+            continue
+        if not isinstance(parsed, dict):
+            print(f"load: skipping non-object line {lineno} "
+                  f"in {path}: {line[:120]!r}", file=sys.stderr)
+            continue
+        out.append(parsed)
+    return out
+
+
+def load_ambiguous():
+    return _load_jsonl_dicts(ro.AMBIGUOUS)
 
 
 def last_run_epoch():
@@ -192,11 +234,7 @@ def save_last_run(now):
 # --- Pending resends (DLQ resend, final form 2026-11-13) ------------
 
 def load_pending_resends():
-    try:
-        with open(PENDING_RESENDS, "r", encoding="utf-8") as f:
-            return [json.loads(line) for line in f if line.strip()]
-    except Exception:
-        return []
+    return _load_jsonl_dicts(PENDING_RESENDS)
 
 
 def append_pending_resend(entry):

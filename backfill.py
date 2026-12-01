@@ -115,7 +115,19 @@ def run_slackcli(args, timeout=60):
     i = text.find("{")
     if i < 0:
         raise RuntimeError(f"slackcli {' '.join(args)}: no JSON in output")
-    return json.loads(text[i:])
+    data = json.loads(text[i:])
+    # 2026-12-02, Neiro's follow-up fix a64a758 (shared in
+    # #slack-へようこそ): slackcli --json prints an error envelope
+    # {"error": {...}} on stdout with exit 0, and its --json output
+    # has no "ok" key -- so a caller doing data.get("messages") or []
+    # reads a failed read as "no messages" and the backfill silently
+    # treats the channel as caught up. Both callers read history,
+    # so require the messages list here; anything else raises and
+    # the caller records the error instead of advancing.
+    if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
+        raise RuntimeError(
+            f"slackcli {' '.join(args)} gave no messages list: {str(data)[:200]}")
+    return data
 
 
 def read_history_pages(channel, limit, floor):

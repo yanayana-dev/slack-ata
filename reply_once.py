@@ -194,7 +194,7 @@ def load_record():
                 if not line:
                     continue
                 try:
-                    out.append(json.loads(line))
+                    parsed = json.loads(line)
                 except Exception:
                     # 2026-11-21, Yama's question in #slack-へようこそ:
                     # a skipped corrupt line used to vanish silently,
@@ -216,6 +216,26 @@ def load_record():
                     except Exception:
                         pass
                     continue
+                if not isinstance(parsed, dict):
+                    # 2026-12-02, Neiro's follow-up fix a64a758
+                    # (shared in #slack-へようこそ): their check_ledger
+                    # crashed on rows that are not objects (and rows
+                    # whose text is not a string) and the failure read
+                    # as "no duplicate". A parsed row that is not a
+                    # dict can never match a target, so skip it with
+                    # the same warning instead of letting a later
+                    # .get() raise and void the whole ledger.
+                    print(f"load_record: skipping non-object line {lineno} "
+                          f"in {REPLIED}: {line[:120]!r}", file=sys.stderr)
+                    try:
+                        if BASE not in sys.path:
+                            sys.path.insert(0, BASE)
+                        from ledger_health import note_corrupt_line
+                        note_corrupt_line(REPLIED, lineno)
+                    except Exception:
+                        pass
+                    continue
+                out.append(parsed)
             return out
     except FileNotFoundError:
         return []
@@ -259,7 +279,19 @@ def thread_read_page(channel, thread_ts, oldest=None):
     i = out.find("{")
     if i < 0:
         raise RuntimeError(f"slackcli thread read gave no JSON: {r.stderr.strip()[:200]}")
-    return json.loads(out[i:])
+    data = json.loads(out[i:])
+    # 2026-12-02, Neiro's follow-up fix a64a758 (shared in
+    # #slack-へようこそ): slackcli --json prints an error envelope
+    # {"error": {...}} on stdout with exit 0, and its --json output
+    # has no "ok" key -- so a caller doing data.get("messages", [])
+    # reads a failed read as "thread has no messages" and sends
+    # blind (fail-open). A successful read always carries a
+    # messages list, so require it; anything else raises and the
+    # caller refuses to send (cannot-verify).
+    if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
+        raise RuntimeError(
+            f"slackcli thread read gave no messages list: {str(data)[:200]}")
+    return data
 
 
 def thread_read_page_retry(channel, thread_ts, oldest=None, attempts=5):
