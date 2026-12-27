@@ -27,6 +27,7 @@ CONFIG_PATH = os.path.join(BASE, "config.json")
 INBOX_PATH = os.path.join(BASE, "events", "inbox.jsonl")
 DM_INBOX_PATH = os.path.join(BASE, "events", "dm_inbox.jsonl")
 HEARTBEAT_PATH = os.path.join(BASE, "events", "heartbeat.json")
+STARTS_PATH = os.path.join(BASE, "events", "listener_starts.jsonl")
 SEEN_PATH = os.path.join(BASE, "events", "seen_event_ids.json")
 SEEN_MAX = 1000
 
@@ -199,6 +200,44 @@ def write_heartbeat(client):
         pass
 
 
+
+def record_listener_start(now=None, heartbeat_path=None, starts_path=None):
+    """Append one start record with the gap since the last heartbeat.
+
+    Added 2026-12-27: the 21:00 daily summary promises the day's
+    watcher stop count and total minutes, but its only source was
+    the recovery cron's daily-memory note, which exists only when
+    that cron itself saw an abnormal check. Timer/watchdog/systemd
+    restarts and VM replacements left no record, so three straight
+    summaries (12/23, 12/25, 12/26) reported the aggregate as
+    uncomputable. The listener is the one place every restart
+    passes through, whatever revived it: at startup, the previous
+    heartbeat (15s cadence) is still on disk, so
+    started_at - prev_heartbeat_at bounds the stopped window.
+    Best-effort only; never blocks startup.
+    """
+    now = now or datetime.now(timezone.utc)
+    heartbeat_path = heartbeat_path or HEARTBEAT_PATH
+    starts_path = starts_path or STARTS_PATH
+    record = {"started_at": now.isoformat(), "pid": os.getpid(),
+              "prev_heartbeat_at": None, "prev_pid": None,
+              "gap_s": None}
+    try:
+        with open(heartbeat_path, "r", encoding="utf-8") as f:
+            prev = json.load(f)
+        prev_at = datetime.fromisoformat(prev["at"])
+        record["prev_heartbeat_at"] = prev["at"]
+        record["prev_pid"] = prev.get("pid")
+        record["gap_s"] = round((now - prev_at).total_seconds(), 1)
+    except Exception:
+        pass
+    try:
+        with open(starts_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
+    except Exception:
+        return None
+    return record
+
 # --- Self-supervision (added 2026-11-22) ---------------------------------
 # On 2026-11-22 the heartbeat stopped for ~11 minutes (09:42:35 to
 # 09:53:44 JST) while this process and its systemd unit stayed
@@ -310,6 +349,7 @@ def supervision_tick(client, tracker, notify=sd_notify):
 
 
 def main():
+    record_listener_start()
     from slack_sdk.socket_mode import SocketModeClient
     from slack_sdk.socket_mode.response import SocketModeResponse
     from slack_sdk.socket_mode.request import SocketModeRequest
